@@ -608,7 +608,7 @@ app.get('/:configJSON/configure', (req, res) => {
 
 const streamCache = new Map();
 const inFlightStreamFetches = new Map();
-const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
+const CACHE_TTL_MS = (parseInt(process.env.CACHE_TTL_MINUTES, 10) || 60) * 60 * 1000; // configurable cache TTL
 
 
 // Cloud Platform Auto-Detection & Global Server Settings
@@ -2840,13 +2840,17 @@ function createAddon(config) {
                 : (globalServerSettings.allowClientEcoOverride ? Boolean(isClientEco === true) : false);
             const isVercel = typeof process !== 'undefined' && Boolean(process.env.VERCEL);
             
-            // Robust scraper deadlines to collect all available links from enabled providers
-            const PROVIDER_TIMEOUT_MS = isVercel 
-                ? (isEcoMode ? 5500 : 8500)
-                : (isEcoMode ? 8000 : 15000); 
-            const SCRAPE_DEADLINE_MS = isVercel 
-                ? (isEcoMode ? 6500 : 9500) 
-                : (isEcoMode ? 9000 : 16000);
+            // Fast, Stremio-safe scraper deadlines so clients never time out waiting on slow providers
+            const PROVIDER_TIMEOUT_MS = parseInt(process.env.PROVIDER_TIMEOUT_MS, 10) || (
+                isVercel
+                    ? (isEcoMode ? 5500 : 8500)
+                    : (isEcoMode ? 6000 : 8500)
+            );
+            const SCRAPE_DEADLINE_MS = parseInt(process.env.SCRAPE_DEADLINE_MS, 10) || (
+                isVercel
+                    ? (isEcoMode ? 6500 : 9500)
+                    : (isEcoMode ? 7000 : 9500)
+            );
 
             const tgScrapePromise = (async () => {
                 if (Boolean(config.enableTelegram) && (!config.disabled || (!config.disabled.includes('Telegram') && !config.disabled.includes('Telegram (PencariMovie)')))) {
@@ -2967,10 +2971,10 @@ function createAddon(config) {
             const currentYear = new Date().getFullYear();
             const isUnreleased = Boolean(type === 'movie' && targetYear && targetYear > currentYear);
 
-            // Balanced stream testing duration to accurately test all collected links
+            // Keep total scrape + probe testing under ~11.5s so Stremio/Nuvio never times out
             const maxTestingDuration = isVercel
                 ? Math.min(2500, Math.max(1000, 10000 - scrapeDurationMs))
-                : Math.min(4500, Math.max(1500, 20000 - scrapeDurationMs));
+                : Math.min(2500, Math.max(800, 11500 - scrapeDurationMs));
 
             const sortedAndTaggedStreams = await sortAndTagStreams(allStreams, {
                 maxTestDuration: maxTestingDuration,
