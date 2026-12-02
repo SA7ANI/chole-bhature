@@ -2840,16 +2840,16 @@ function createAddon(config) {
                 : (globalServerSettings.allowClientEcoOverride ? Boolean(isClientEco === true) : false);
             const isVercel = typeof process !== 'undefined' && Boolean(process.env.VERCEL);
             
-            // Fast, Stremio-safe scraper deadlines so clients never time out waiting on slow providers
+            // Balanced Stremio-safe scraper deadlines: enough time for slower Indian/multi-mirror scrapers without client timeout
             const PROVIDER_TIMEOUT_MS = parseInt(process.env.PROVIDER_TIMEOUT_MS, 10) || (
                 isVercel
                     ? (isEcoMode ? 5500 : 8500)
-                    : (isEcoMode ? 6000 : 8500)
+                    : (isEcoMode ? 7500 : 11500)
             );
             const SCRAPE_DEADLINE_MS = parseInt(process.env.SCRAPE_DEADLINE_MS, 10) || (
                 isVercel
                     ? (isEcoMode ? 6500 : 9500)
-                    : (isEcoMode ? 7000 : 9500)
+                    : (isEcoMode ? 8500 : 12500)
             );
 
             const tgScrapePromise = (async () => {
@@ -2971,10 +2971,10 @@ function createAddon(config) {
             const currentYear = new Date().getFullYear();
             const isUnreleased = Boolean(type === 'movie' && targetYear && targetYear > currentYear);
 
-            // Keep total scrape + probe testing under ~11.5s so Stremio/Nuvio never times out
+            // Keep total scrape + probe testing under ~14.5s so Stremio/Nuvio gets all providers without timing out
             const maxTestingDuration = isVercel
                 ? Math.min(2500, Math.max(1000, 10000 - scrapeDurationMs))
-                : Math.min(2500, Math.max(800, 11500 - scrapeDurationMs));
+                : Math.min(2000, Math.max(800, 14500 - scrapeDurationMs));
 
             const sortedAndTaggedStreams = await sortAndTagStreams(allStreams, {
                 maxTestDuration: maxTestingDuration,
