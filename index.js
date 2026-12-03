@@ -1282,6 +1282,14 @@ app.get(['/health', '/healthz', '/ping'], (req, res) => {
     const mem = process.memoryUsage();
     const rssMB = Math.round((mem.rss / 1024 / 1024) * 100) / 100;
     const heapMB = Math.round((mem.heapUsed / 1024 / 1024) * 100) / 100;
+    const eco = globalServerSettings.globalEcoMode !== false;
+    const totalReqs = telemetryMetrics.totalRequests || 0;
+    const hits = telemetryMetrics.cacheHits || 0;
+    const misses = telemetryMetrics.cacheMisses || 0;
+    const hitRatioPct = (hits + misses) > 0 ? Math.round((hits / (hits + misses)) * 100) : 0;
+    const avgMs = misses > 0 && telemetryMetrics.totalExecutionMs
+        ? Math.round(telemetryMetrics.totalExecutionMs / misses)
+        : (telemetryMetrics.lastTotalMs || 0);
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json({
@@ -1299,11 +1307,28 @@ app.get(['/health', '/healthz', '/ping'], (req, res) => {
             headroomMB: Math.max(0, 512 - rssMB),
             percentUsed: Math.min(100, Math.round((rssMB / 512) * 100))
         },
-        ecoMode: globalServerSettings.globalEcoMode !== false,
+        ecoMode: eco,
         keepAlive: {
             enabled: globalServerSettings.renderKeepAlive !== false,
             status: keepAliveStatus,
             lastPing: lastKeepAlivePing
+        },
+        cache: {
+            entries: streamCache.size,
+            freshTtlMin: 3,
+            staleTtlMin: 10,
+            hits,
+            misses,
+            hitRatioPct
+        },
+        timings: {
+            lastScrapeMs: telemetryMetrics.lastScrapeMs || 0,
+            lastSortMs: telemetryMetrics.lastSortMs || 0,
+            lastTotalMs: telemetryMetrics.lastTotalMs || 0,
+            avgMs,
+            totalRequests: totalReqs,
+            scrapeDeadlineMs: parseInt(process.env.SCRAPE_DEADLINE_MS, 10) || (eco ? 6500 : 7500),
+            providerTimeoutMs: parseInt(process.env.PROVIDER_TIMEOUT_MS, 10) || (eco ? 12000 : 22000)
         }
     });
 });
