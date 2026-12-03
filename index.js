@@ -2906,8 +2906,8 @@ function createAddon(config) {
                 }
             })();
 
-            // Concurrency limiter to prevent network exhaustion. Vercel maxes out around 60 safely.
-            const CONCURRENCY_LIMIT = isVercel ? 60 : 250; // High concurrency for desktop/server to process all in a single batch
+            // Concurrency limiter to prevent socket/Wi-Fi saturation on mobile/serverless hosts.
+            const CONCURRENCY_LIMIT = isVercel ? 60 : 55;
             const providerTasks = allProviders.map((provider) => async () => {
                 try {
                     if (config.enableQuarantine === true) {
