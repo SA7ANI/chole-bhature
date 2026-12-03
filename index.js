@@ -2671,8 +2671,8 @@ function createAddon(config) {
             };
         };
 
-        const FRESH_TTL_MS = 15 * 60 * 1000; // 15 minutes (stale-while-revalidate in background)
-        const STALE_TTL_MS = 35 * 60 * 1000; // 35 minutes hard expiry (guarantees host tokens never go stale)
+        const FRESH_TTL_MS = 3 * 60 * 1000; // 3 minutes (stale-while-revalidate in background)
+        const STALE_TTL_MS = 10 * 60 * 1000; // 10 minutes hard expiry (prevents expired short-lived host tokens)
 
         const fetchAndCacheStreams = async () => {
             let imdbId = id;
@@ -3034,7 +3034,7 @@ function createAddon(config) {
                         if (Array.isArray(fullSorted) && fullSorted.length > 0) {
                             streamCache.set(cacheKey, { timestamp: Date.now(), streams: fullSorted });
                             if (isKVEnabledGlobal) {
-                                kv.set(kvCacheKey, { timestamp: Date.now(), streams: fullSorted }, { ex: 1800 })
+                                kv.set(kvCacheKey, { timestamp: Date.now(), streams: fullSorted }, { ex: 600 })
                                     .then(() => console.log(`[KV] Enriched cache to ${fullSorted.length} streams for ${type} ${id}`))
                                     .catch(() => {});
                             }
@@ -3062,8 +3062,8 @@ function createAddon(config) {
             if (Array.isArray(sortedAndTaggedStreams) && sortedAndTaggedStreams.length > 0) {
                 streamCache.set(cacheKey, { timestamp: Date.now(), streams: sortedAndTaggedStreams });
                 if (isKVEnabledGlobal) {
-                    kv.set(kvCacheKey, { timestamp: Date.now(), streams: sortedAndTaggedStreams }, { ex: 1800 })
-                        .then(() => console.log(`[KV] Cached ${sortedAndTaggedStreams.length} streams in Upstash Redis for ${type} ${id} (30m TTL)`))
+                    kv.set(kvCacheKey, { timestamp: Date.now(), streams: sortedAndTaggedStreams }, { ex: 600 })
+                        .then(() => console.log(`[KV] Cached ${sortedAndTaggedStreams.length} streams in Upstash Redis for ${type} ${id} (10m TTL)`))
                         .catch(err => console.warn('[KV Stream Cache Save Warning]', err.message));
                 }
             }
