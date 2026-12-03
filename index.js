@@ -2699,13 +2699,6 @@ function createAddon(config) {
                 episode = parts[2] ? parseInt(parts[2], 10) : null;
             }
 
-            const mediaMeta = await getMediaMetadata(imdbId, type);
-            const tmdbId = mediaMeta ? mediaMeta.tmdbId : null;
-            if (!tmdbId && !mediaMeta?.title) {
-                console.log('[Stremio] Could not resolve TMDB ID or metadata for', imdbId);
-                return [];
-            }
-
             let manifestUrls = [];
             if (config.repoUrl) {
                 manifestUrls = [config.repoUrl];
@@ -2735,16 +2728,25 @@ function createAddon(config) {
                 manifestUrls.unshift('https://raw.githubusercontent.com/SA7ANI/cb-providers/main/manifest.json');
             }
 
-            const providerBatches = await Promise.all(
-                manifestUrls.map(async (url) => {
-                    try {
-                        return await providerLoader.loadProviders(url);
-                    } catch (e) {
-                        console.error(`[ProviderLoader] Failed to load from ${url}:`, e.message);
-                        return [];
-                    }
-                })
-            );
+            // Fetch metadata and provider manifests in parallel to save ~1s on cold requests
+            const [mediaMeta, providerBatches] = await Promise.all([
+                getMediaMetadata(imdbId, type),
+                Promise.all(
+                    manifestUrls.map(async (url) => {
+                        try {
+                            return await providerLoader.loadProviders(url);
+                        } catch (e) {
+                            console.error(`[ProviderLoader] Failed to load from ${url}:`, e.message);
+                            return [];
+                        }
+                    })
+                )
+            ]);
+            const tmdbId = mediaMeta ? mediaMeta.tmdbId : null;
+            if (!tmdbId && !mediaMeta?.title) {
+                console.log('[Stremio] Could not resolve TMDB ID or metadata for', imdbId);
+                return [];
+            }
             let allProviders = providerBatches.flat();
 
             // Deduplicate providers by ID/Name across multiple repositories
@@ -2840,16 +2842,18 @@ function createAddon(config) {
                 : (globalServerSettings.allowClientEcoOverride ? Boolean(isClientEco === true) : false);
             const isVercel = typeof process !== 'undefined' && Boolean(process.env.VERCEL);
             
-            // Balanced Stremio-safe scraper deadlines: enough time for slower Indian/multi-mirror scrapers without client timeout
+            // Dedicated server two-phase scrape:
+            // Phase 1 returns fast (~7.5s scrape + ~1.5s probe) so Stremio/Nuvio never waits.
+            // Phase 2 lets slower providers finish up to 22s in the background and enriches cache.
             const PROVIDER_TIMEOUT_MS = parseInt(process.env.PROVIDER_TIMEOUT_MS, 10) || (
                 isVercel
                     ? (isEcoMode ? 5500 : 8500)
-                    : (isEcoMode ? 7500 : 11500)
+                    : (isEcoMode ? 12000 : 22000)
             );
             const SCRAPE_DEADLINE_MS = parseInt(process.env.SCRAPE_DEADLINE_MS, 10) || (
                 isVercel
                     ? (isEcoMode ? 6500 : 9500)
-                    : (isEcoMode ? 8500 : 12500)
+                    : (isEcoMode ? 6500 : 7500)
             );
 
             const tgScrapePromise = (async () => {
@@ -2957,27 +2961,27 @@ function createAddon(config) {
                 }
             }
 
+            const allScrapePromises = Promise.allSettled([tgScrapePromise, ...results]);
+            let phase1CompletedAll = false;
+            allScrapePromises.then(() => { phase1CompletedAll = true; });
             const scrapeTimeoutPromise = new Promise(resolve => setTimeout(resolve, SCRAPE_DEADLINE_MS));
-            
-            await Promise.race([
-                Promise.all([tgScrapePromise, ...results]),
-                scrapeTimeoutPromise
-            ]);
-            const scrapeDurationMs = Date.now() - scrapeStartTime;
 
-            console.log(`[Stremio] Collected ${allStreams.length} total streams for ${type} ${id} in ${scrapeDurationMs}ms. Testing speeds...`);
+            await Promise.race([allScrapePromises, scrapeTimeoutPromise]);
+            const scrapeDurationMs = Date.now() - scrapeStartTime;
+            const phase1RawCount = allStreams.length;
+
+            console.log(`[Stremio] Collected ${phase1RawCount} total streams for ${type} ${id} in ${scrapeDurationMs}ms. Testing speeds...`);
             const sortStartTime = Date.now();
             const targetYear = parseInt(mediaMeta?.year, 10);
             const currentYear = new Date().getFullYear();
             const isUnreleased = Boolean(type === 'movie' && targetYear && targetYear > currentYear);
 
-            // Keep total scrape + probe testing under ~14.5s so Stremio/Nuvio gets all providers without timing out
             const maxTestingDuration = isVercel
                 ? Math.min(2500, Math.max(1000, 10000 - scrapeDurationMs))
-                : Math.min(2000, Math.max(800, 14500 - scrapeDurationMs));
+                : Math.min(1800, Math.max(800, 10000 - scrapeDurationMs));
 
-            const sortedAndTaggedStreams = await sortAndTagStreams(allStreams, {
-                maxTestDuration: maxTestingDuration,
+            const buildSortOptions = (maxTestDuration) => ({
+                maxTestDuration,
                 target: {
                     title: mediaMeta?.title || '',
                     originalTitle: mediaMeta?.originalTitle || '',
@@ -3015,7 +3019,31 @@ function createAddon(config) {
                 debridApiKey: config.debridApiKey,
                 addonHost: config.addonHost,
                 addonProtocol: config.addonProtocol
-            }, providerAnalytics);
+            });
+
+            const sortedAndTaggedStreams = await sortAndTagStreams([...allStreams], buildSortOptions(maxTestingDuration), providerAnalytics);
+
+            // Dedicated server Phase 2: let slower providers finish in background and enrich cache
+            if (!isVercel && !phase1CompletedAll) {
+                allScrapePromises.then(async () => {
+                    try {
+                        if (allStreams.length <= phase1RawCount) return;
+                        const extra = allStreams.length - phase1RawCount;
+                        console.log(`[Dedicated Background] +${extra} late streams arrived for ${type} ${id} (total ${allStreams.length}). Re-sorting & updating cache...`);
+                        const fullSorted = await sortAndTagStreams([...allStreams], buildSortOptions(3000), providerAnalytics);
+                        if (Array.isArray(fullSorted) && fullSorted.length > 0) {
+                            streamCache.set(cacheKey, { timestamp: Date.now(), streams: fullSorted });
+                            if (isKVEnabledGlobal) {
+                                kv.set(kvCacheKey, { timestamp: Date.now(), streams: fullSorted }, { ex: 1800 })
+                                    .then(() => console.log(`[KV] Enriched cache to ${fullSorted.length} streams for ${type} ${id}`))
+                                    .catch(() => {});
+                            }
+                        }
+                    } catch (bgErr) {
+                        console.warn('[Dedicated Background] Merge warning:', bgErr.message);
+                    }
+                });
+            }
             const sortDurationMs = Date.now() - sortStartTime;
             const totalDurationMs = Date.now() - scrapeStartTime;
 
